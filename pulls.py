@@ -288,7 +288,7 @@ class PullsCog(commands.Cog, name="Pulls"):
                     if week in self.bot.comics.get(current_brand.id, {}):
                         print(f"   > Keeping last-good data for {current_brand.name} week {week.isoformat()}")
 
-            brand_weeks = self.bot.comics.setdefault(current_brand.id, {})
+            brand_weeks = self.bot.comics.get(current_brand.id, {})
             live_dict = brand_weeks.get(live_week)
             if live_dict:
                 date = week_of_date(list(live_dict.values()))
