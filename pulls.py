@@ -6,6 +6,7 @@ import traceback
 from asyncio import Task
 from typing import Dict, List, Any, Union, Tuple, Set
 
+import aiohttp
 from discord import Interaction, app_commands, utils, Activity, ActivityType, Forbidden, Embed, File, \
     Role
 from discord.app_commands import checks
@@ -278,7 +279,16 @@ class PullsCog(commands.Cog, name="Pulls"):
             needed = weeks_by_brand[current_brand.id]
             for week in sorted(needed):
                 try:
-                    comics = await fetch_comic_week(date=week.isoformat(), publisher=current_brand.locg_id)
+                    for attempt in range(1, 6):                      # 5 x 2s = ~10s
+                        try:
+                            comics = await fetch_comic_week(date=week.isoformat(),
+                                                            publisher=current_brand.locg_id)
+                            break
+                        except (aiohttp.ClientConnectorError, ConnectionError, OSError) as e:
+                            if attempt == 5:
+                                raise                                 # -> existing handler, last-good preserved
+                            print(f"   > locg-api not ready ({e!r}), retrying in 2s")
+                            await asyncio.sleep(2)
                     comic_dict = {comic.id: comic for comic in comics}
                     self.bot.comics.setdefault(current_brand.id, {})[week] = comic_dict
                     self.sort_order(comic_dict, current_brand, week)
