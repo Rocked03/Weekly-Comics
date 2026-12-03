@@ -6,6 +6,7 @@ import traceback
 from asyncio import Task
 from typing import Dict, List, Any, Union, Tuple, Set
 
+import aiohttp
 from discord import Interaction, app_commands, utils, Activity, ActivityType, Forbidden, Embed, File, \
     Role
 from discord.app_commands import checks
@@ -262,7 +263,6 @@ class PullsCog(commands.Cog, name="Pulls"):
 
     async def fetch_comics(self):
         print(f"~~ Fetching comics ~~   {utils.utcnow()}")
-        self.bot.comics = {}
 
         today = utils.utcnow().date()
         live_week = week_anchor(today)
@@ -276,18 +276,39 @@ class PullsCog(commands.Cog, name="Pulls"):
 
         for current_brand in self.brands:
             print(f" > Fetching {current_brand.name}")
-            try:
-                for week in sorted(weeks_by_brand[current_brand.id]):
-                    comics = await fetch_comic_week(date=week.isoformat(), publisher=current_brand.locg_id)
+            needed = weeks_by_brand[current_brand.id]
+            for week in sorted(needed):
+                try:
+                    for attempt in range(1, 6):                      # 5 x 2s = ~10s
+                        try:
+                            comics = await fetch_comic_week(date=week.isoformat(),
+                                                            publisher=current_brand.locg_id)
+                            break
+                        except (aiohttp.ClientConnectorError, ConnectionError, OSError) as e:
+                            if attempt == 5:
+                                raise                                 # -> existing handler, last-good preserved
+                            print(f"   > locg-api not ready ({e!r}), retrying in 2s")
+                            await asyncio.sleep(2)
                     comic_dict = {comic.id: comic for comic in comics}
                     self.bot.comics.setdefault(current_brand.id, {})[week] = comic_dict
                     self.sort_order(comic_dict, current_brand, week)
-                date = week_of_date(list(self.bot.comics[current_brand.id][live_week].values()))
-                print(
-                    f"   > {len(self.bot.comics[current_brand.id][live_week])} loaded for the week of {f_date(date)} ")
-            except Exception as e:
-                print(f"   ! Error fetching {current_brand.name} comics: {e}")
-                traceback.print_exc()
+                except Exception as e:
+                    print(f"   ! Error fetching {current_brand.name} week {week.isoformat()}: {e}")
+                    traceback.print_exc()
+                    if week in self.bot.comics.get(current_brand.id, {}):
+                        print(f"   > Keeping last-good data for {current_brand.name} week {week.isoformat()}")
+
+            brand_weeks = self.bot.comics.get(current_brand.id, {})
+            live_dict = brand_weeks.get(live_week)
+            if live_dict:
+                date = week_of_date(list(live_dict.values()))
+                print(f"   > {len(live_dict)} loaded for the week of {f_date(date)} ")
+
+            # Evict weeks no longer needed so the cache stays bounded.
+            for week in list(brand_weeks):
+                if week not in needed:
+                    del brand_weeks[week]
+                    self.bot.order[current_brand.id].pop(week, None)
 
         print(f"~~ Comics fetched ~~   {utils.utcnow()}")
 
